@@ -128,12 +128,21 @@ export class SignalRoom {
             const sdp = await this.state.storage.get<string>(role);
             // 204, not 404: "not yet" is the normal answer while the other side
             // is still scanning, and the poller must not treat it as an error.
-            if (!sdp) return new Response(null, { status: 204 });
+            if (!sdp) {
+                // 202 while the desktop waits for an answer from a phone that has
+                // already opened the code; 204 until then.
+                const seen = role === 'answer' && (await this.state.storage.get<boolean>('seen'));
+                return new Response(null, { status: seen ? 202 : 204 });
+            }
 
             // Reading the ANSWER completes the hand-off — the desktop has what
             // it needs and the room has no further purpose. Dropped immediately
             // rather than left to the alarm, so an SDP lives for seconds.
             if (role === 'answer') await this.state.storage.deleteAll();
+            // The phone has the offer: the code was scanned (2026-12-02). The answer
+            // can come seconds later — the phone waits for its camera to be allowed
+            // first (PhoneCamera) — and the desktop shows "scanned" in the meantime.
+            if (role === 'offer') await this.state.storage.put('seen', true);
 
             return new Response(sdp, {
                 status: 200,
