@@ -19,6 +19,14 @@ export type Env = {
      * another's signing key.
      */
     TENANTS: string;
+    /**
+     * Cloudflare Realtime TURN (2026-12-03) — the camera hand-off's relay when
+     * the phone and the computer cannot reach each other directly (a router that
+     * isolates its Wi-Fi clients, mobile data, a VPN). Secrets; UNSET means the
+     * hand-off stays peer to peer only (STUN), as before.
+     */
+    TURN_KEY_ID?: string;
+    TURN_KEY_API_TOKEN?: string;
     AWS_REGION: string;
     AWS_ACCESS_KEY_ID: string;
     AWS_SECRET_ACCESS_KEY: string;

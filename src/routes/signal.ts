@@ -169,6 +169,59 @@ export const signalRoutes = new Hono<{ Bindings: Env }>();
  * the QR encodes. `idFromName` maps it to the object, so no id is minted here
  * and the two peers need no round trip to agree on one.
  */
+/** STUN only: what the hand-off falls back to with no TURN key configured. */
+const STUN_ONLY: RTCIceServerLike[] = [
+    { urls: ['stun:stun.cloudflare.com:3478'] },
+    { urls: ['stun:stun.l.google.com:19302'] },
+];
+type RTCIceServerLike = { urls: string[] | string; username?: string; credential?: string };
+/** How long issued TURN credentials stay valid — one hand-off, with room to spare. */
+const TURN_TTL_S = 15 * 60;
+
+/**
+ * GET /api/kyc/signal/ice — the ICE servers for one hand-off (2026-12-03).
+ *
+ * STUN alone only works where the two devices can reach each other directly.
+ * Some routers isolate their Wi-Fi clients or drop the traffic, and there the
+ * hand-off failed or lagged badly while another router worked perfectly. TURN
+ * relays the video through Cloudflare when — and only when — the direct path
+ * fails. Credentials are minted per call and expire in TURN_TTL_S; the key's API
+ * token never leaves this Worker.
+ *
+ * Declared before `/:room` so "ice" is never read as a room id.
+ */
+signalRoutes.get('/ice', async (c) => {
+    const keyId = c.env.TURN_KEY_ID;
+    const token = c.env.TURN_KEY_API_TOKEN;
+    if (!keyId || !token) return c.json({ iceServers: STUN_ONLY, turn: false });
+    try {
+        const res = await fetch(
+            `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+            {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ttl: TURN_TTL_S }),
+            },
+        );
+        if (!res.ok) throw new Error(`TURN ${res.status}`);
+        const data = (await res.json()) as { iceServers?: RTCIceServerLike | RTCIceServerLike[] };
+        const list = Array.isArray(data.iceServers) ? data.iceServers : data.iceServers ? [data.iceServers] : [];
+        // Port 53 is blocked by browsers (Cloudflare's own advice): left out, so
+        // no candidate waits on a port that never answers.
+        const iceServers = list
+            .map((s) => ({
+                ...s,
+                urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => !/:53(\?|$)/.test(u)),
+            }))
+            .filter((s) => s.urls.length);
+        if (!iceServers.length) throw new Error('TURN: no servers');
+        return c.json({ iceServers, turn: true }, 200, { 'Cache-Control': 'no-store' });
+    } catch (error) {
+        console.error('[signal] TURN credentials failed:', error);
+        return c.json({ iceServers: STUN_ONLY, turn: false });
+    }
+});
+
 signalRoutes.all('/:room', async (c) => {
     const room = c.req.param('room');
     if (!ROOM_ID.test(room)) {
